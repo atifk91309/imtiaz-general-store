@@ -5,8 +5,7 @@ import type { OfflineSale, OfflineProduct } from "@/lib/offline-db";
 import { getOfflineUser } from "@/lib/offline-auth";
 import { syncAllOffline, syncPendingReturns } from "@/lib/offline-sync";
 
-type BluetoothDevice = { name?: string; gatt?: { connect: () => Promise<void> } };
-type BluetoothNavigator = { bluetooth?: { requestDevice: (options: Record<string, unknown>) => Promise<BluetoothDevice> } };
+ 
 type Category = "mobile_accessories" | "manyari" | "cosmetics" | "other" | "general";
 type Product = { _id: string; name: string; category: Category; buyPrice: number; buyPriceAvg: number; sellPrice: number; stock: number; stockMode: "limited"|"unlimited"; barcode?: string; };
 type Sale = { _id: string; productId: string; productName: string; category: Category; quantity: number; sellPrice: number; total: number; profit: number; createdAt: string; customerName?: string; status?: string; paymentType?: string; };
@@ -51,16 +50,16 @@ export default function SalesPage(){
   const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
   const [loadingSales, setLoadingSales] = useState(true);
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [customerName, setCustomerName] = useState("Walk-in");
+  const [customerName, setCustomerName] = useState("Cash");
   const [paymentType, setPaymentType] = useState<"cash"|"credit">("cash");
   const [pendingCount, setPendingCount] = useState(0);
   const [mounted, setMounted] = useState(false);
-  const [customerError, setCustomerError] = useState(false);
-  const [printerName, setPrinterName] = useState("");
-  const [printerConnected, setPrinterConnected] = useState(false);
+  const [customerError, setCustomerError] = useState(false); 
   const [allSalesTotal, setAllSalesTotal] = useState(0);
   const [allSalesProfit, setAllSalesProfit] = useState(0);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [paperSize, setPaperSize] = useState<"58mm" | "80mm">("80mm");
+  const [expandedBills, setExpandedBills] = useState<Set<string>>(new Set());
   const checkoutLockRef = useRef(false);
   const isOnlineHook = useIsOnline();
   const isOffline = mounted && !isOnlineHook;
@@ -109,7 +108,7 @@ export default function SalesPage(){
     }catch{}
   },[refreshCounts]);
 
-const cacheAllProductsOnce = useCallback(async()=>{
+  const cacheAllProductsOnce = useCallback(async()=>{
   try{
     const offlineUser = getOfflineUser() as OfflineUser;
     const userId = offlineUser?._id || offlineUser?.id || "offline";
@@ -132,28 +131,63 @@ const cacheAllProductsOnce = useCallback(async()=>{
   }catch{ alert("Cache failed"); }
 },[]);
 
-  const printBill = useCallback(async (cartItems: CartItem[], total: number, customer: string) => {
+// Page khulte hi purani setting wapis lao
+useEffect(() => {
+  const saved = localStorage.getItem("imtiaz-paper-size");
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  if (saved === "80mm" || saved === "58mm") setPaperSize(saved);
+}, []);
+
+const changePaper = (s: "58mm" | "80mm") => {
+  setPaperSize(s);
+  localStorage.setItem("imtiaz-paper-size", s);
+};
+
+  const printBill = useCallback(async (cartItems: CartItem[], total: number, customer: string, sizeOverride?: "58mm" | "80mm") => {
+  const size = sizeOverride || paperSize;
+  const is58 = size === "58mm";
+
+  // 58mm -> 54mm printable, 80mm -> 72mm printable
+  const pageW = is58 ? "58mm" : "80mm";
+  const bodyW = is58 ? "54mm" : "72mm";
+  const baseFont = is58 ? "10px" : "12px";
+  const headFont = is58 ? "13px" : "16px";
+  const smallFont = is58 ? "9px" : "11px";
+
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).replace(/ /g, '-');
   const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
   const invNo = `INV-${Date.now().toString().slice(-6)}`;
-  const itemCount = cartItems.length;
-  const rows = cartItems.map(i => `<tr><td>${i.name}</td><td>${i.qty}</td><td>${i.price.toFixed(2)}</td><td>${i.total.toFixed(2)}</td></tr>`).join('');
-  const billHtml = `<html><head><meta charset="utf-8"><style>@page { size: 80mm auto; margin: 0; } body { font-family: 'Courier New', monospace; margin:0; padding:2mm; width: 72mm; font-size: 10px; color: #000; } .center { text-align:center } .store-name { font-size:16px; font-weight:900; margin:0 } .address { font-size:9px; line-height:1.2 } .phones { font-size:9px; font-weight:bold } .divider { border-top:1px solid #000; margin:3px 0 } .info { font-size:9px; line-height:1.3 } table { width:100%; border-collapse:collapse; border: 1.5px solid #000; } th { border: 1px solid #000; padding:3px 2px; font-size:9px; text-align:center; background: #eee; } td { border: 1px solid #000; padding:3px 2px; font-size:9px; text-align:center; } td:first-child { text-align:left; padding-left:4px } .totals { border: 1.5px solid #000; border-top:none; } .totals td { border: 1px solid #000; padding:2px 3px; font-size:10px; text-align:left } .totals td:last-child { text-align:right; font-weight:bold } .footer { text-align:center; font-size:8px; margin-top:4px; border-top:1px solid #000; padding-top:3px }</style></head><body><div class="center"><div class="store-name">Imtiaz General Store</div><div class="address">Main Ghulam Kheel Chowk Parmoli Road<br>Sultan Market Shewa</div><div class="phones">0343-3518722, 0343-8989277, Junaid Khan</div></div><div class="divider"></div><div class="info">Inv no: ${invNo} ${dateStr} ${timeStr}<br><b>${customer.toUpperCase()}</b></div><table><thead><tr><th style="width:46%">Item Description</th><th style="width:12%">Qty</th><th style="width:18%">Rate</th><th style="width:24%">Amount</th></tr></thead><tbody>${rows}</tbody></table><table class="totals"><tr><td style="width:46%">No of Items: ${itemCount}</td><td style="width:30%">Amount:</td><td style="width:24%">${total.toFixed(2)}</td></tr><tr><td>Note</td><td>Discount:</td><td>0.00</td></tr><tr><td></td><td>Recieved:</td><td>${total.toFixed(2)}</td></tr><tr><td></td><td>Balance:</td><td>0.00</td></tr></table><div class="info" style="border:1.5px solid #000; border-top:none; padding:2px 3px">User: JUNAID KHAN</div><div class="footer">Thanks for Business with us<br>Please check your items before leaving counter</div></body></html>`;
+  const itemCount = cartItems.reduce((s, i) => s + i.qty, 0);
+  const rows = cartItems.map(i => `<tr><td>${i.name}</td><td>${i.qty}</td><td>${Math.round(i.price)}</td><td>${Math.round(i.total)}</td></tr>`).join('');
+
+  const billHtml = `<html><head><meta charset="utf-8"><style>
+@page { size: ${pageW} auto; margin: 0; }
+* { margin:0; padding:0; box-sizing:border-box; color:#000 !important; }
+body { font-family: Arial, sans-serif; margin:0 auto; padding:0; width: ${bodyW}; font-size: ${baseFont}; background:#fff; }
+.center { text-align:center }
+.store-name { font-size:${headFont}; line-height:1.1; font-weight:900; }
+.address { font-size:${smallFont}; line-height:1.2; font-weight:900; }
+.phones { font-size:${smallFont}; font-weight:900; }
+.divider { border-top:1px solid #000; margin:3px 0 }
+.info { font-size:${smallFont}; line-height:1.3; word-wrap:break-word; font-weight:700; }
+table { width:100%; border-collapse:collapse; border: 1px solid #000; table-layout:fixed; }
+th { border: 1px solid #000; padding:2px 1px; font-size:${smallFont}; text-align:center; background:#fff !important; font-weight:900; }
+td { border: 1px solid #000; padding:2px 1px; font-size:${smallFont}; text-align:center; font-family:'Courier New', monospace; font-weight:700; }
+td:first-child { text-align:left; padding-left:2px; font-family:Arial, sans-serif; white-space:normal; word-break:break-word; }
+.totals { border: 1px solid #000; border-top:none; }
+.totals td { border: 1px solid #000; padding:2px 2px; font-size:10px; text-align:left; font-family:Arial, sans-serif; font-weight:900; white-space:normal; }
+.totals td:last-child { text-align:right; }
+.footer { text-align:center; font-size:${smallFont}; margin-top:4px; border-top:1px solid #000; padding-top:3px; font-weight:900; }
+</style></head><body><div class="center"><div class="store-name">Imtiaz General Store</div><div class="address">Main Ghulam Kheel Chowk Parmoli Road<br>Sultan Market Shewa</div><div class="phones">0343-3518722, 0343-8989277, Junaid Khan</div></div><div class="divider"></div><div class="info">Inv no: ${invNo} ${dateStr} ${timeStr}<br><b>${customer.toUpperCase()}</b></div><table><thead><tr><th style="width:38%">Item Description</th><th style="width:12%">Qty</th><th style="width:22%">Rate</th><th style="width:28%">Amount</th></tr></thead><tbody>${rows}</tbody></table><table class="totals"><tr><td style="width:38%">Items: ${itemCount}</td><td style="width:34%">Amount:</td><td style="width:28%">${Math.round(total)}</td></tr><tr><td></td><td>Recieved:</td><td>${Math.round(total)}</td></tr></table><div class="info" style="border:1px solid #000; border-top:none; padding:2px 3px">User: JUNAID KHAN</div><div class="footer">Thanks for Business with us<br>Please check your items before leaving counter</div></body></html>`;
+
   const old = document.getElementById('imtiaz-print-iframe'); if (old) old.remove();
   const iframe = document.createElement('iframe'); iframe.id = 'imtiaz-print-iframe'; iframe.style.position = 'fixed'; iframe.style.width = '0'; iframe.style.height = '0'; iframe.style.border = '0'; document.body.appendChild(iframe);
   const doc = iframe.contentWindow?.document; if (!doc) return; doc.open(); doc.write(billHtml); doc.close();
   setTimeout(()=>{ iframe.contentWindow?.print(); }, 400); setTimeout(()=>{ iframe.remove(); }, 8000);
-}, []);
+}, [paperSize]);
 
-  const connectPrinter = useCallback(async () => {
-    try {
-      const nav = window.navigator as unknown as BluetoothNavigator;
-      if (!nav.bluetooth) { alert("Bluetooth not supported. Use Chrome on Android."); return; }
-      const device = await nav.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ['battery_service', '000018f0-0000-1000-8000-00805f9b34fb', '49535343-fe7d-4ae5-8fa9-9fafd205e455', '0000ff00-0000-1000-8000-00805f9b34fb'] });
-      await device.gatt?.connect(); setPrinterName(device.name || "Thermal Printer"); setPrinterConnected(true); alert(`✅ Connected: ${device.name || "Thermal Printer"}`);
-    } catch (err: unknown) { const msg = err instanceof Error ? err.message : ""; if (msg.includes("User cancelled")) return; alert("Printer connect failed. Pair first in Bluetooth settings."); }
-  }, []);
+   
 
   useEffect(()=>{
     let cancelled=false;
@@ -190,7 +224,11 @@ filtered.sort((a,b)=>{
           const data=(await res.json()) as ProductApiResponse; let list: Product[] = []; let pag: Pagination | undefined;
           if(Array.isArray(data)){ list = data; } else { list = data.products; pag = data.pagination; }
           if(list.length>0){ const offlineUser = getOfflineUser() as OfflineUser; const userId = offlineUser?._id || offlineUser?.id || "offline"; const toCache: OfflineProduct[] = list.map((p)=>({ _id: p._id, localId: p._id, name: p.name, category: toCat(p.category), company: "", buyPrice: p.buyPriceAvg||p.buyPrice, buyPriceAvg: p.buyPriceAvg||p.buyPrice, sellPrice: p.sellPrice, stock: p.stock, stockMode: p.stockMode, barcode: p.barcode, userId, synced: 1, createdAt: new Date().toISOString(), })); await offlineDB.products.bulkPut(toCache).catch(()=>{}); }
-          if(!cancelled){ const mappedList = list.map((p)=>({ _id:p._id, name:p.name, category:toCat(p.category), buyPrice:p.buyPriceAvg||p.buyPrice||0, buyPriceAvg:p.buyPriceAvg||p.buyPrice||0, sellPrice:p.sellPrice, stock:p.stock, stockMode:p.stockMode, barcode: p.barcode })); if(productPage===1) setProducts(mappedList); else setProducts((prev)=>[...prev, ...mappedList]); if(pag) setProductPagination(pag); }
+          if(!cancelled){ const mappedList = list.map((p)=>({ _id:p._id, name:p.name, category:toCat(p.category), buyPrice:p.buyPriceAvg||p.buyPrice||0, buyPriceAvg:p.buyPriceAvg||p.buyPrice||0, sellPrice:p.sellPrice, stock:p.stock, stockMode:p.stockMode, barcode: p.barcode })); if(productPage===1) setProducts(mappedList);
+          else setProducts((prev)=>{
+            const seen = new Set(prev.map((x)=>x._id));
+            return [...prev, ...mappedList.filter((x)=>!seen.has(x._id))];
+          }); if(pag) setProductPagination(pag); }
         }
       }catch{} finally{ if(!cancelled){ setLoadingProducts(false); setLoadingMoreProducts(false); } }
     }; void load(); return()=>{ cancelled=true; };
@@ -207,15 +245,15 @@ filtered.sort((a,b)=>{
         if(f==="monthly"){ const m=new Date(); m.setMonth(now.getMonth()-1); filtered=filtered.filter((s)=>new Date(s.createdAt)>=m); }
         setAllSalesTotal(filtered.reduce((a,b)=>a+(b.total||0),0));
         setAllSalesProfit(filtered.reduce((a,b)=>a+(b.profit||0),0));
-        const mapped: Sale[]=filtered.slice((p-1)*20,p*20).map((o)=>({ _id:o.localId, productId:o.productId, productName:o.productName, category:toCat(o.category), quantity:o.quantity, sellPrice:o.sellPrice, total:o.total, profit:o.profit, createdAt:o.createdAt, customerName:o.customerName, status:o.status, paymentType:o.paymentType }));
+        const mapped: Sale[]=filtered.slice((p-1)*100, p*100).map((o)=>({ _id:o.localId, productId:o.productId, productName:o.productName, category:toCat(o.category), quantity:o.quantity, sellPrice:o.sellPrice, total:o.total, profit:o.profit, createdAt:o.createdAt, customerName:o.customerName, status:o.status, paymentType:o.paymentType }));
         if(p===1) setSales(mapped); else setSales((prev)=>[...prev,...mapped]);
-        setPagination({page:p,totalPages:Math.ceil(filtered.length/20),hasMore:filtered.length>p*20,totalCount:filtered.length});
+        setPagination({page:p,totalPages:Math.ceil(filtered.length/100),hasMore:filtered.length>p*100,totalCount:filtered.length});
       } else {
         try{
           const resTotal=await fetch(`/api/sales?filter=${f}&page=1&limit=1000`);
           if(resTotal.ok){ const dataTotal=await resTotal.json() as SalesApiResponse; const allList=dataTotal.sales||[]; setAllSalesTotal(allList.reduce((a,b)=>a+(b.total||0),0)); setAllSalesProfit(allList.reduce((a,b)=>a+(b.profit||0),0)); }
         }catch{}
-        const res=await fetch(`/api/sales?filter=${f}&page=${p}&limit=20`);
+        const res=await fetch(`/api/sales?filter=${f}&page=${p}&limit=100`);
         const data=(await res.json()) as SalesApiResponse; const list=data.sales||[];
         if(p===1) setSales(list); else setSales((prev)=>[...prev,...list]);
         setPagination(data.pagination||{page:p,totalPages:1,hasMore:false,totalCount:list.length});
@@ -246,7 +284,7 @@ filtered.sort((a,b)=>{
   const addToCart=useCallback((p:Product, qty=1)=>{
     const finalPrice = getFinalPrice(p); if (finalPrice <= 0) { alert("Enter Sell Price first!"); return; }
     if(p.stockMode==="limited" && p.stock<=0){ alert(`Out of stock: ${p.name}`); return; }
-    if(paymentType==="credit"){ const name=customerName.trim(); if(name.length<2 || name.toLowerCase()==="walk-in"){ setCustomerError(true); alert("Customer name required for Udhar!"); customerInputRef.current?.focus(); return; } }
+    if(paymentType==="credit"){ const name=customerName.trim(); if(name.length<2 || name.toLowerCase()==="walk-in" || name.toLowerCase()==="cash"){ setCustomerError(true); alert("Customer name required for Udhar!"); customerInputRef.current?.focus(); return; } }
     const safeQty = Number.isNaN(qty) || qty<=0 ? 1 : rnd(qty);
     setCart((prev)=>{
       const totalQtyInCart = prev.filter((c)=>c.productId===p._id).reduce((s,c)=>s+c.qty,0);
@@ -446,12 +484,64 @@ filtered.sort((a,b)=>{
   const cartTotal=cart.reduce((s,c)=>s+c.total,0);
   const cartProfit=cart.reduce((s,c)=>s+rnd((c.price-c.buyPriceAvg)*c.qty),0);
 
+  // ✅ Bill-wise grouping - Server ka time thora aage-peeche bhi ho to bhi ek hi Bill banega
+const groupedBills = (() => {
+  const sorted = [...sales].sort((a,b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const groups: Sale[][] = [];
+  for (const s of sorted) {
+    const last = groups[groups.length - 1];
+    const lastSale = last?.[last.length - 1];
+  const diff = lastSale ? Math.abs(new Date(s.createdAt).getTime() - new Date(lastSale.createdAt).getTime()) : 999999;
+  if (last && diff < 15000 && (lastSale.customerName || "Cash") === (s.customerName || "Cash") && lastSale.paymentType === s.paymentType) {
+      last.push(s);
+    } else {
+      groups.push([s]);
+    }
+  }
+  return groups.map((items, idx) => ({
+    id: items[0].createdAt + "_" + idx,
+    time: items[0].createdAt,
+    items,
+    total: items.reduce((a, b) => a + b.total, 0),
+    profit: items.reduce((a, b) => a + b.profit, 0),
+    customer: items[0]?.customerName || "Cash",
+    status: items[0]?.status || "paid",
+    paymentType: items[0]?.paymentType || "cash",
+    billNo: Number(new Date(items[0].createdAt).getTime().toString().slice(-4)),
+  }));
+})();
+
+const toggleBill = (id: string) => {
+  setExpandedBills((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+};
+
+const reprintBill = useCallback((items: Sale[]) => {
+  const cartItems: CartItem[] = items.map((s) => ({
+    cartId: s._id,
+    productId: s.productId,
+    name: s.productName,
+    qty: s.quantity,
+    price: s.sellPrice,
+    total: s.total,
+    category: s.category,
+    buyPrice: 0,
+    buyPriceAvg: 0,
+  }));
+  const total = items.reduce((a, b) => a + b.total, 0);
+  void printBill(cartItems, total, items[0]?.customerName || "Cash");
+}, [printBill]);
+
   const checkout = useCallback(async()=>{
   if(checkoutLockRef.current) return; // Double click block
   if(cart.length===0){ alert("Cart empty"); return; }
   if(paymentType==="credit"){ 
     const name=customerName.trim(); 
-    if(name.length<2 || name.toLowerCase()==="walk-in"){ 
+    if(name.length<2 || name.toLowerCase()==="walk-in" || name.toLowerCase()==="cash"){ 
       setCustomerError(true); 
       alert("Customer name required for Udhar!"); 
       customerInputRef.current?.focus(); 
@@ -463,7 +553,7 @@ filtered.sort((a,b)=>{
   setIsCheckingOut(true);
 
   try {
-    const finalCustomer=customerName.trim()||"Walk-in"; 
+    const finalCustomer = customerName.trim() || "Cash";
     const copy=[...cart]; 
     const now=new Date().toISOString();
     setCart([]); // Cart foran khali karo, taake dobara sell na ho
@@ -491,12 +581,16 @@ filtered.sort((a,b)=>{
   return(
     <div id="pos-main-page" tabIndex={-1} className="min-h-screen bg-gray-50 p-2 sm:p-4 max-w-7xl mx-auto outline-none">
       <div className="flex flex-wrap justify-between gap-2 mb-3">
-        <h1 className="font-bold text-[18px]">🛒 Imtiaz General Store - POS {isOffline?"📶 Offline":""} {printerConnected?`🖨️ ${printerName}`:""}</h1>
+        <h1 className="font-bold text-[18px]">🛒 Imtiaz General Store - POS {isOffline?"📶 Offline":""}</h1>
         <div className="flex gap-2">
-          <button onClick={connectPrinter} className={`px-3 py-1 rounded-full text-[11px] font-bold ${printerConnected?"bg-green-600 text-white":"bg-blue-600 text-white"}`}>{printerConnected?`🖨️ ${printerName}`:"🖨️ Connect BT Printer"}</button>
+           
           <span className="bg-green-600 text-white px-3 py-1 rounded-full text-[11px]">Sale Rs.{fmt(allSalesTotal)}</span>
           <span className="bg-blue-600 text-white px-3 py-1 rounded-full text-[11px]">Profit Rs.{fmt(allSalesProfit)}</span>
           {pendingCount>0 && <span className="bg-amber-500 text-white px-3 py-1 rounded-full text-[11px]">{pendingCount} pending</span>}
+          <div className="flex gap-1 bg-gray-100 p-1 rounded-full items-center">
+          <button onClick={() => changePaper("58mm")} className={`flex-1 py-1 rounded-md text-[10px] font-bold ${paperSize === "58mm" ? "bg-black text-white" : "text-gray-600"}`}>🧾 58mm</button>
+          <button onClick={() => changePaper("80mm")} className={`flex-1 py-1 rounded-md text-[10px] font-bold ${paperSize === "80mm" ? "bg-black text-white" : "text-gray-600"}`}>🧾 80mm</button>
+        </div>
         </div>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
@@ -530,13 +624,13 @@ filtered.sort((a,b)=>{
           {loadingProducts? <p className="text-center py-6 text-[12px]">Loading...</p> : (
             <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {products.map((p)=>{
+              {products.map((p, pi)=>{
                 const raw = qtyMap[p._id]; const qtyDisplay = raw ?? 1; const qtyNum = typeof raw === "number" ? raw : 1;
                 const buy=p.buyPriceAvg||p.buyPrice; const isOutOfStock = p.stockMode==="limited" && p.stock<=0;
                 const cartQty = cart.filter((c)=>c.productId===p._id).reduce((s,c)=>s+c.qty,0);
                 const remaining = p.stockMode==="limited" ? Math.max(0, p.stock - cartQty) : 999; const finalPrice = getFinalPrice(p);
                 return(
-                  <div key={p._id} className={`bg-white border rounded-xl p-3 ${isOutOfStock ? "opacity-70 bg-red-50 border-red-200" : ""}`}>
+                  <div key={`${p._id}-${pi}`} className={`bg-white border rounded-xl p-3 ${isOutOfStock ? "opacity-70 bg-red-50 border-red-200" : ""}`}>
                     <p className="font-bold text-[13px] truncate flex justify-between"><span>{p.name} {isOutOfStock && <span className="text-red-600 text-[10px] ml-1">● OUT</span>}</span><span className="text-[9px] bg-gray-100 px-1.5 rounded">{p.barcode ? `📷 ${p.barcode}` : p.category}</span></p>
                     <p className="text-[11px] text-gray-500">{p.category} • Stock {p.stockMode==="unlimited"?"∞":p.stock} {p.stockMode==="limited" && !isOutOfStock ? `(Left ${remaining})` : ""} • Buy {fmt(buy)}</p>
                     <div className="flex gap-2 mt-2 items-center">
@@ -565,7 +659,7 @@ filtered.sort((a,b)=>{
         </div>
         <div className="space-y-3">
           <div className="bg-white border rounded-xl p-3 sticky top-2">
-            <div className="flex justify-between items-center mb-2"><p className="font-bold text-[13px]">🛒 Cart ({cart.length}) - Rs.{fmt(cartTotal)}</p><div className="flex gap-1"><button onClick={connectPrinter} className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg font-bold">{printerConnected?"🖨️ Connected":"🖨️ BT"}</button><button onClick={()=>{ if(cart.length>0) void printBill(cart, cartTotal, customerName); }} className="text-[10px] bg-black text-white px-2 py-1 rounded-lg font-bold">Print</button></div></div>
+            <div className="flex justify-between items-center mb-2"><p className="font-bold text-[13px]">🛒 Cart ({cart.length}) - Rs.{fmt(cartTotal)}</p><div className="flex gap-1"><button onClick={()=>{ if(cart.length>0) void printBill(cart, cartTotal, customerName); }} className="text-[10px] bg-black text-white px-2 py-1 rounded-lg font-bold">Print</button></div></div>
             <div className="space-y-1 max-h-60 overflow-y-auto mb-3">{cart.length===0? <p className="text-[11px] text-gray-400 text-center py-4">Scan barcode to add - Fast billing</p> : cart.map((c)=>(
               <div key={c.cartId} className="flex justify-between items-center text-[11px] border-b py-1.5">
                 <span className="flex-1 truncate pr-2">{c.name} x{c.qty} @ {fmt(c.price)}</span>
@@ -578,7 +672,7 @@ filtered.sort((a,b)=>{
             ))}</div>
             <input ref={customerInputRef} value={customerName} onChange={(e)=>{ setCustomerName(e.target.value); if(e.target.value.trim().length>=2) setCustomerError(false); }} placeholder="Customer name for Udhar" className={`w-full border p-2 rounded-lg text-[12px] mb-2 ${customerError ? "border-red-500 bg-red-50 ring-2 ring-red-300" : ""}`} />
             {customerError && <p className="text-[10px] text-red-600 mb-2 font-bold">* Customer name required for Udhar</p>}
-            <div className="flex bg-gray-100 rounded-lg p-1 mb-3"><button type="button" onClick={()=>{ setPaymentType("cash"); setCustomerError(false); }} className={`flex-1 py-1.5 rounded-md text-[11px] font-bold ${paymentType==="cash"?"bg-green-600 text-white":"text-gray-600"}`}>Cash</button><button type="button" onClick={()=>{ const name=customerName.trim(); if(name.length<2 || name.toLowerCase()==="walk-in"){ setCustomerError(true); alert("Customer name required!"); customerInputRef.current?.focus(); return; } setCustomerError(false); setPaymentType("credit"); }} className={`flex-1 py-1.5 rounded-md text-[11px] font-bold ${paymentType==="credit"?"bg-red-600 text-white":"text-gray-600"}`}>Udhar</button></div>
+            <div className="flex bg-gray-100 rounded-lg p-1 mb-3"><button type="button" onClick={()=>{ setPaymentType("cash"); setCustomerError(false); }} className={`flex-1 py-1.5 rounded-md text-[11px] font-bold ${paymentType==="cash"?"bg-green-600 text-white":"text-gray-600"}`}>Cash</button><button type="button" onClick={()=>{ const name=customerName.trim(); if(name.length<2 || name.toLowerCase()==="walk-in" || name.toLowerCase()==="cash"){ setCustomerError(true); alert("Customer name required!"); customerInputRef.current?.focus(); return; } setCustomerError(false); setPaymentType("credit"); }} className={`flex-1 py-1.5 rounded-md text-[11px] font-bold ${paymentType==="credit"?"bg-red-600 text-white":"text-gray-600"}`}>Udhar</button></div>
             <button type="button" onClick={()=>{ void checkout(); }} disabled={cart.length===0 || isCheckingOut} className="w-full bg-black text-white py-2.5 rounded-xl font-bold text-[13px] disabled:bg-gray-300">
             {isCheckingOut ? "⏳ Selling... Please Wait" : paymentType==="credit" ? `Udhar Rs.${fmt(cartTotal)} + Print` : `Sell Rs.${fmt(cartTotal)} • Profit ${fmt(cartProfit)} + Print`}
           </button>
@@ -586,15 +680,40 @@ filtered.sort((a,b)=>{
           </div>
           <div className="bg-white border rounded-xl overflow-hidden">
             <div className="flex gap-1 p-2 border-b bg-gray-50 overflow-x-auto">{(["today","weekly","monthly","all"] as const).map((f)=><button type="button" key={f} onClick={()=>{setFilter(f); setPage(1);}} className={`px-3 py-1 rounded-full text-[10px] font-bold capitalize ${filter===f?"bg-green-600 text-white":"bg-white border"}`}>{f}</button>)}</div>
-            {loadingSales ? <p className="p-4 text-center text-[11px]">Loading sales... {pagination.totalCount} total</p> : <div>{sales.map((s)=>(
-              <div key={s._id} className={`p-2 border-b flex justify-between text-[11px] ${s.status==="pending"?"bg-red-50":""}`}>
-                <div><b>{s.productName}</b> x{s.quantity} @ Rs.{fmt(s.sellPrice)}{s.customerName && s.customerName!=="Walk-in"?` 👤${s.customerName}`:""}<div className="text-[9px] text-gray-500">{new Date(s.createdAt).toLocaleTimeString()} • Profit {fmt(s.profit)}</div></div>
-                <div className="text-right flex gap-2 items-center">
-                  <div><div className="font-bold">Rs.{fmt(s.total)}</div><div className={`text-[9px] ${s.status==="pending"?"text-red-600":"text-green-600"}`}>{s.status==="pending"?"UDHAR":"Paid"}</div></div>
-                  <button type="button" onClick={()=> handleReturnSale(s)} className="bg-orange-100 text-orange-700 border border-orange-300 px-2 py-1.5 rounded-lg text-[9px] font-bold hover:bg-orange-600 hover:text-white">↩ Return</button>
+            {loadingSales ? <p className="p-4 text-center text-[11px]">Loading sales... {pagination.totalCount} total</p> : (
+  <div>
+    {groupedBills.map((bill, bIdx) => {
+      const isOpen = expandedBills.has(bill.id) || (bIdx === 0 && expandedBills.size === 0);
+      return (
+        <div key={bill.id} className={`border-b ${bill.status==="pending"?"bg-red-50":""}`}>
+          <div className="p-3 flex justify-between items-start gap-2">
+            <div className="flex-1 cursor-pointer" onClick={() => toggleBill(bill.id)}>
+              <p className="font-bold text-[13px]">Bill #{bill.billNo} • {new Date(bill.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+              <p className="text-[11px] text-slate-500">Profit {fmt(bill.profit)} • {bill.status==="pending"?"UDHAR":"Paid"}{bill.customer!=="Cash" && bill.customer!=="Walk-in" ? ` • 👤${bill.customer}` : ""}</p>
+              <p className="text-[11px] text-slate-600 font-bold mt-0.5">{isOpen ? "▲ Hide Items" : `▼ ${bill.items.length} Items`}</p>
+            </div>
+            <div className="text-right shrink-0">
+              <p className="font-black text-[13px]">Rs {fmt(bill.total)}</p>
+              <button type="button" onClick={() => reprintBill(bill.items)} className="mt-1 bg-slate-900 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold">🖨️ Print</button>
+            </div>
+          </div>
+          {isOpen && (
+            <div className="px-3 pb-3 space-y-1">
+              {bill.items.map((s) => (
+                <div key={s._id} className="flex justify-between items-center text-[12px] bg-slate-50 rounded-lg px-2 py-1.5">
+                  <span className="flex-1 truncate pr-2">• {s.productName} <b>x{s.quantity}</b> — Rs {fmt(s.total)}</span>
+                  <button type="button" onClick={() => handleReturnSale(s)} className="bg-orange-100 text-orange-700 border border-orange-300 px-2 py-1 rounded-md text-[10px] font-bold shrink-0">↩ Return</button>
                 </div>
-              </div>
-            ))}{pagination.hasMore && <button type="button" onClick={()=>setPage((p)=>p+1)} className="w-full py-2 text-[11px] bg-gray-50">Load More Sales - Page {pagination.page}/{pagination.totalPages}</button>}{sales.length===0 && !loadingSales && <p className="p-4 text-center text-[11px] text-gray-400">No sales for {filter}</p>}</div>}
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    })}
+    {groupedBills.length===0 && !loadingSales && <p className="p-4 text-center text-[11px] text-gray-400">No sales for {filter}</p>}
+    {pagination.hasMore && <button type="button" onClick={()=>setPage((p)=>p+1)} className="w-full py-2 text-[11px] bg-gray-50">Load More Sales - Page {pagination.page}/{pagination.totalPages}</button>}
+  </div>
+)}
           </div>
         </div>
       </div>
